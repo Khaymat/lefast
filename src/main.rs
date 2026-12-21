@@ -43,26 +43,24 @@ struct LefastApp {
     ui: Arc<Mutex<UiState>>,
     stop: Option<Arc<AtomicBool>>,
     always_on_top: bool,
+    transparent_mode: bool,
 }
 
 impl LefastApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = egui::Color32::from_rgb(11, 11, 12);
-        visuals.window_fill = egui::Color32::from_rgb(11, 11, 12);
+        visuals.panel_fill = egui::Color32::TRANSPARENT;
+        visuals.window_fill = egui::Color32::TRANSPARENT;
         visuals.override_text_color = Some(egui::Color32::from_rgb(244, 244, 245));
         cc.egui_ctx.set_visuals(visuals);
 
-        let app = Self {
+        Self {
             ui: Arc::new(Mutex::new(UiState::default())),
             stop: None,
             always_on_top: true,
-        };
-        app.start_worker(cc.egui_ctx.clone());
-        app
+            transparent_mode: true,
+        }
     }
-
-    fn start_worker(&self, _ctx: egui::Context) {}
 
     fn toggle(&mut self, ctx: &egui::Context) {
         if let Some(stop) = self.stop.take() {
@@ -175,18 +173,16 @@ impl LefastApp {
                     ctx_clone.request_repaint();
                 }
 
-                if should_commit {
-                    if !last_text.is_empty() {
-                        if let Ok(mut u) = ui.lock() {
-                            u.committed.push(last_text.clone());
-                            if u.committed.len() > 20 {
-                                u.committed.remove(0);
-                            }
-                            u.partial.clear();
+                if should_commit && !last_text.is_empty() {
+                    if let Ok(mut u) = ui.lock() {
+                        u.committed.push(last_text.clone());
+                        if u.committed.len() > 20 {
+                            u.committed.remove(0);
                         }
-                        last_text.clear();
-                        ctx_clone.request_repaint();
+                        u.partial.clear();
                     }
+                    last_text.clear();
+                    ctx_clone.request_repaint();
                 }
 
                 let spent = tick_start.elapsed();
@@ -201,6 +197,10 @@ impl LefastApp {
 }
 
 impl eframe::App for LefastApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        egui::Rgba::TRANSPARENT.to_array()
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let (status, committed, partial, last_ms, rms, running, error) = {
             let u = self.ui.lock().unwrap();
@@ -215,120 +215,186 @@ impl eframe::App for LefastApp {
             )
         };
 
-        egui::TopBottomPanel::top("bar")
-            .frame(
-                egui::Frame::new()
-                    .fill(egui::Color32::from_rgb(17, 17, 19))
-                    .inner_margin(egui::Margin::symmetric(12, 8)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.strong("LEFAST-RS");
-                    ui.separator();
+        let hovered = ctx.input(|i| i.pointer.has_pointer());
+        let show_bar = !running || !self.transparent_mode || hovered;
 
-                    let btn_label = if running { "Hentikan" } else { "Mulai" };
-                    let btn_fill = if running {
-                        egui::Color32::from_rgb(185, 28, 28)
-                    } else {
-                        egui::Color32::from_rgb(244, 244, 245)
-                    };
-                    let btn_text = if running {
-                        egui::Color32::WHITE
-                    } else {
-                        egui::Color32::from_rgb(11, 11, 12)
-                    };
-                    let start_btn = egui::Button::new(
-                        egui::RichText::new(btn_label).color(btn_text).strong(),
-                    )
-                    .fill(btn_fill);
-                    if ui.add(start_btn).clicked() {
-                        self.toggle(ctx);
-                    }
+        if show_bar {
+            let bar_resp = egui::TopBottomPanel::top("bar")
+                .frame(
+                    egui::Frame::new()
+                        .fill(egui::Color32::from_rgba_unmultiplied(17, 17, 19, 225))
+                        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(244, 244, 245, 36)))
+                        .corner_radius(egui::CornerRadius::same(6))
+                        .inner_margin(egui::Margin::symmetric(10, 6)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.strong("LEFAST-RS");
+                        ui.separator();
 
-                    if ui.button("Bersihkan").clicked() {
-                        if let Ok(mut u) = self.ui.lock() {
-                            u.committed.clear();
-                            u.partial.clear();
-                        }
-                    }
-
-                    let pin_label = if self.always_on_top { "Pin: On" } else { "Pin: Off" };
-                    if ui.button(pin_label).clicked() {
-                        self.always_on_top = !self.always_on_top;
-                        let level = if self.always_on_top {
-                            egui::WindowLevel::AlwaysOnTop
+                        let btn_label = if running { "Hentikan" } else { "Mulai" };
+                        let btn_fill = if running {
+                            egui::Color32::from_rgb(185, 28, 28)
                         } else {
-                            egui::WindowLevel::Normal
+                            egui::Color32::from_rgb(244, 244, 245)
                         };
-                        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+                        let btn_text = if running {
+                            egui::Color32::WHITE
+                        } else {
+                            egui::Color32::from_rgb(11, 11, 12)
+                        };
+                        let start_btn = egui::Button::new(
+                            egui::RichText::new(btn_label).color(btn_text).strong(),
+                        )
+                        .fill(btn_fill);
+                        if ui.add(start_btn).clicked() {
+                            self.toggle(ctx);
+                        }
+
+                        let tr_label = if self.transparent_mode {
+                            "Transparan: On"
+                        } else {
+                            "Transparan: Off"
+                        };
+                        if ui.button(tr_label).clicked() {
+                            self.transparent_mode = !self.transparent_mode;
+                        }
+
+                        if ui.button("Bersihkan").clicked() {
+                            if let Ok(mut u) = self.ui.lock() {
+                                u.committed.clear();
+                                u.partial.clear();
+                            }
+                        }
+
+                        let pin_label = if self.always_on_top { "Pin: On" } else { "Pin: Off" };
+                        if ui.button(pin_label).clicked() {
+                            self.always_on_top = !self.always_on_top;
+                            let level = if self.always_on_top {
+                                egui::WindowLevel::AlwaysOnTop
+                            } else {
+                                egui::WindowLevel::Normal
+                            };
+                            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+                        }
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("X").clicked() {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                            let meter = (rms * 14.0).clamp(0.0, 1.0);
+                            ui.add(
+                                egui::ProgressBar::new(meter)
+                                    .desired_width(56.0)
+                                    .desired_height(6.0)
+                                    .fill(egui::Color32::from_rgb(228, 228, 231)),
+                            );
+                            ui.monospace(format!("{last_ms:.0}ms"));
+                            ui.label(
+                                egui::RichText::new(&status)
+                                    .small()
+                                    .color(egui::Color32::from_rgb(161, 161, 170)),
+                            );
+                        });
+                    });
+                })
+                .response;
+
+            if bar_resp.interact(egui::Sense::drag()).drag_started() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+        }
+
+        let panel_frame = if self.transparent_mode {
+            egui::Frame::new()
+                .fill(egui::Color32::TRANSPARENT)
+                .inner_margin(egui::Margin::symmetric(12, 8))
+        } else {
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgba_unmultiplied(11, 11, 12, 210))
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 36, 39)))
+                .corner_radius(egui::CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(14, 10))
+        };
+
+        let center_resp = egui::CentralPanel::default()
+            .frame(panel_frame)
+            .show(ctx, |ui| {
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                    if let Some(err) = error {
+                        egui::Frame::new()
+                            .fill(egui::Color32::from_rgba_unmultiplied(35, 18, 20, 225))
+                            .corner_radius(egui::CornerRadius::same(6))
+                            .inner_margin(egui::Margin::symmetric(12, 6))
+                            .show(ui, |ui| {
+                                ui.colored_label(egui::Color32::from_rgb(252, 165, 165), err);
+                            });
+                        ui.add_space(4.0);
                     }
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let meter = (rms * 14.0).clamp(0.0, 1.0);
-                        ui.add(
-                            egui::ProgressBar::new(meter)
-                                .desired_width(64.0)
-                                .desired_height(6.0)
-                                .fill(egui::Color32::from_rgb(228, 228, 231)),
-                        );
-                        ui.monospace(format!("{last_ms:.0}ms"));
-                        ui.label(
-                            egui::RichText::new(&status)
-                                .small()
-                                .color(egui::Color32::from_rgb(161, 161, 170)),
-                        );
-                    });
+                    let has_caption = !partial.is_empty() || !committed.is_empty();
+                    if has_caption {
+                        let active_text = if !partial.is_empty() {
+                            partial.clone()
+                        } else {
+                            committed.last().cloned().unwrap_or_default()
+                        };
+                        let prev_text = if !partial.is_empty() {
+                            committed.last().cloned()
+                        } else if committed.len() >= 2 {
+                            Some(committed[committed.len() - 2].clone())
+                        } else {
+                            None
+                        };
+
+                        let pill_bg = if self.transparent_mode {
+                            egui::Color32::from_rgba_unmultiplied(11, 11, 12, 185)
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        };
+                        egui::Frame::new()
+                            .fill(pill_bg)
+                            .corner_radius(egui::CornerRadius::same(6))
+                            .inner_margin(egui::Margin::symmetric(12, 6))
+                            .show(ui, |ui| {
+                                ui.vertical_centered(|ui| {
+                                    if let Some(prev) = prev_text {
+                                        ui.label(
+                                            egui::RichText::new(prev)
+                                                .color(egui::Color32::from_rgb(161, 161, 170))
+                                                .size(16.0),
+                                        );
+                                    }
+                                    ui.label(
+                                        egui::RichText::new(active_text)
+                                            .color(egui::Color32::from_rgb(244, 244, 245))
+                                            .size(21.0)
+                                            .strong(),
+                                    );
+                                });
+                            });
+                    } else if !running {
+                        egui::Frame::new()
+                            .fill(egui::Color32::from_rgba_unmultiplied(11, 11, 12, 160))
+                            .corner_radius(egui::CornerRadius::same(6))
+                            .inner_margin(egui::Margin::symmetric(12, 6))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Geser dari bar atas · Klik Mulai untuk caption English (Moonshine Tiny INT8)",
+                                    )
+                                    .color(egui::Color32::from_rgb(212, 212, 216))
+                                    .size(13.0),
+                                );
+                            });
+                    }
                 });
-            });
+            })
+            .response;
 
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(egui::Color32::from_rgb(11, 11, 12))
-                    .inner_margin(egui::Margin::symmetric(16, 12)),
-            )
-            .show(ctx, |ui| {
-                if let Some(err) = error {
-                    ui.colored_label(egui::Color32::from_rgb(252, 165, 165), err);
-                    ui.add_space(6.0);
-                }
-
-                if committed.is_empty() && partial.is_empty() {
-                    ui.centered_and_justified(|ui| {
-                        ui.label(
-                            egui::RichText::new(if running {
-                                "Mendengarkan audio sistem..."
-                            } else {
-                                "Klik Mulai untuk streaming caption English (Moonshine Tiny INT8)."
-                            })
-                            .color(egui::Color32::from_rgb(148, 148, 156))
-                            .size(15.0),
-                        );
-                    });
-                } else {
-                    egui::ScrollArea::vertical()
-                        .stick_to_bottom(true)
-                        .show(ui, |ui| {
-                            let start_idx = committed.len().saturating_sub(2);
-                            for line in &committed[start_idx..] {
-                                ui.label(
-                                    egui::RichText::new(line)
-                                        .color(egui::Color32::from_rgb(244, 244, 245))
-                                        .size(21.0)
-                                        .strong(),
-                                );
-                                ui.add_space(4.0);
-                            }
-                            if !partial.is_empty() {
-                                ui.label(
-                                    egui::RichText::new(&partial)
-                                        .color(egui::Color32::from_rgb(212, 212, 216))
-                                        .size(21.0),
-                                );
-                            }
-                        });
-                }
-            });
+        if center_resp.interact(egui::Sense::drag()).drag_started() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
 
         if running {
             ctx.request_repaint_after(Duration::from_millis(80));
@@ -352,8 +418,10 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("LEFAST-RS")
-            .with_inner_size([860.0, 170.0])
-            .with_min_inner_size([520.0, 120.0])
+            .with_inner_size([860.0, 150.0])
+            .with_min_inner_size([420.0, 90.0])
+            .with_transparent(true)
+            .with_decorations(false)
             .with_always_on_top(),
         ..Default::default()
     };
