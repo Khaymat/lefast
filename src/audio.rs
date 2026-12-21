@@ -53,7 +53,7 @@ pub fn spawn_capture(state: Arc<Mutex<AudioState>>, stop: Arc<AtomicBool>) -> th
 }
 
 fn run_loopback(state: Arc<Mutex<AudioState>>, stop: Arc<AtomicBool>) -> Result<()> {
-    initialize_mta().ok();
+    let _ = initialize_mta().ok();
     let device = get_default_device(&Direction::Render)
         .map_err(|e| anyhow!("Speaker default Windows tidak ditemukan: {e}"))?;
     let name = device.get_friendlyname().unwrap_or_else(|_| "Default Speakers".to_string());
@@ -110,6 +110,10 @@ fn run_loopback(state: Arc<Mutex<AudioState>>, stop: Arc<AtomicBool>) -> Result<
         .get_audiocaptureclient()
         .map_err(|e| anyhow!("Gagal membuka IAudioCaptureClient: {e}"))?;
 
+    let h_event = audio_client
+        .set_get_eventhandle()
+        .map_err(|e| anyhow!("Gagal membuat event handle WASAPI: {e}"))?;
+
     audio_client
         .start_stream()
         .map_err(|e| anyhow!("Gagal memulai stream WASAPI: {e}"))?;
@@ -120,7 +124,7 @@ fn run_loopback(state: Arc<Mutex<AudioState>>, stop: Arc<AtomicBool>) -> Result<
     while !stop.load(Ordering::Relaxed) {
         let frames = capture.get_next_nbr_frames().unwrap_or(None).unwrap_or(0);
         if frames == 0 {
-            thread::sleep(Duration::from_millis(12));
+            let _ = h_event.wait_for_event(30);
             if let Ok(mut s) = state.lock() {
                 s.rms *= 0.8;
             }
