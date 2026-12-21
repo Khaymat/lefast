@@ -20,7 +20,6 @@ struct UiState {
     committed: Vec<String>,
     partial: String,
     last_ms: f64,
-    rms: f32,
     running: bool,
     error: Option<String>,
 }
@@ -32,7 +31,6 @@ impl Default for UiState {
             committed: Vec::new(),
             partial: String::new(),
             last_ms: 0.0,
-            rms: 0.0,
             running: false,
             error: None,
         }
@@ -42,8 +40,6 @@ impl Default for UiState {
 struct LefastApp {
     ui: Arc<Mutex<UiState>>,
     stop: Option<Arc<AtomicBool>>,
-    always_on_top: bool,
-    transparent_mode: bool,
 }
 
 impl LefastApp {
@@ -54,26 +50,27 @@ impl LefastApp {
         visuals.override_text_color = Some(egui::Color32::from_rgb(244, 244, 245));
         cc.egui_ctx.set_visuals(visuals);
 
-        Self {
+        let mut app = Self {
             ui: Arc::new(Mutex::new(UiState::default())),
             stop: None,
-            always_on_top: true,
-            transparent_mode: true,
+        };
+        app.start(&cc.egui_ctx);
+        app
+    }
+
+    fn stop_capture(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        if let Ok(mut u) = self.ui.lock() {
+            u.running = false;
+            u.status = "Jeda".to_string();
+            u.partial.clear();
         }
     }
 
-    fn toggle(&mut self, ctx: &egui::Context) {
-        if let Some(stop) = self.stop.take() {
-            stop.store(true, Ordering::Relaxed);
-            if let Ok(mut u) = self.ui.lock() {
-                u.running = false;
-                u.status = "Siap".to_string();
-                u.partial.clear();
-                u.rms = 0.0;
-            }
-            return;
-        }
-
+    fn start(&mut self, ctx: &egui::Context) {
+        self.stop_capture();
         let stop = Arc::new(AtomicBool::new(false));
         self.stop = Some(stop.clone());
         let ui = self.ui.clone();
@@ -82,7 +79,7 @@ impl LefastApp {
         if let Ok(mut u) = ui.lock() {
             u.running = true;
             u.error = None;
-            u.status = "Menyiapkan Moonshine Tiny...".to_string();
+            u.status = "Memuat...".to_string();
         }
 
         thread::spawn(move || {
@@ -112,13 +109,13 @@ impl LefastApp {
             let mut last_text = String::new();
 
             if let Ok(mut u) = ui.lock() {
-                u.status = "Live · Moonshine Tiny INT8".to_string();
+                u.status = "Live".to_string();
             }
             ctx_clone.request_repaint();
 
             while !stop.load(Ordering::Relaxed) {
                 let tick_start = Instant::now();
-                let (samples, rms, ver, should_commit, dev_err) = {
+                let (samples, ver, should_commit, dev_err) = {
                     let Ok(mut s) = audio_state.lock() else {
                         thread::sleep(Duration::from_millis(20));
                         continue;
@@ -135,14 +132,13 @@ impl LefastApp {
                         None
                     };
                     let v = s.version;
-                    let r = s.rms;
                     let e = s.error.clone();
                     if commit {
                         s.utterance.clear();
                         s.in_speech = false;
                         s.last_voice_at = None;
                     }
-                    (snap, r, v, commit, e)
+                    (snap, v, commit, e)
                 };
 
                 if let Some(err) = dev_err {
@@ -164,13 +160,9 @@ impl LefastApp {
                         if let Ok(mut u) = ui.lock() {
                             u.partial = last_text.clone();
                             u.last_ms = ms;
-                            u.rms = rms;
                         }
                         ctx_clone.request_repaint();
                     }
-                } else if let Ok(mut u) = ui.lock() {
-                    u.rms = rms;
-                    ctx_clone.request_repaint();
                 }
 
                 if should_commit && !last_text.is_empty() {
@@ -202,138 +194,42 @@ impl eframe::App for LefastApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let (status, committed, partial, last_ms, rms, running, error) = {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+
+        let (status, committed, partial, last_ms, running, error) = {
             let u = self.ui.lock().unwrap();
             (
                 u.status.clone(),
                 u.committed.clone(),
                 u.partial.clone(),
                 u.last_ms,
-                u.rms,
                 u.running,
                 u.error.clone(),
             )
         };
 
         let hovered = ctx.input(|i| i.pointer.has_pointer());
-        let show_bar = !running || !self.transparent_mode || hovered;
 
-        if show_bar {
-            let bar_resp = egui::TopBottomPanel::top("bar")
-                .frame(
-                    egui::Frame::new()
-                        .fill(egui::Color32::from_rgba_unmultiplied(17, 17, 19, 225))
-                        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(244, 244, 245, 36)))
-                        .corner_radius(egui::CornerRadius::same(6))
-                        .inner_margin(egui::Margin::symmetric(10, 6)),
-                )
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.strong("LEFAST-RS");
-                        ui.separator();
-
-                        let btn_label = if running { "Hentikan" } else { "Mulai" };
-                        let btn_fill = if running {
-                            egui::Color32::from_rgb(185, 28, 28)
-                        } else {
-                            egui::Color32::from_rgb(244, 244, 245)
-                        };
-                        let btn_text = if running {
-                            egui::Color32::WHITE
-                        } else {
-                            egui::Color32::from_rgb(11, 11, 12)
-                        };
-                        let start_btn = egui::Button::new(
-                            egui::RichText::new(btn_label).color(btn_text).strong(),
-                        )
-                        .fill(btn_fill);
-                        if ui.add(start_btn).clicked() {
-                            self.toggle(ctx);
-                        }
-
-                        let tr_label = if self.transparent_mode {
-                            "Transparan: On"
-                        } else {
-                            "Transparan: Off"
-                        };
-                        if ui.button(tr_label).clicked() {
-                            self.transparent_mode = !self.transparent_mode;
-                        }
-
-                        if ui.button("Bersihkan").clicked() {
-                            if let Ok(mut u) = self.ui.lock() {
-                                u.committed.clear();
-                                u.partial.clear();
-                            }
-                        }
-
-                        let pin_label = if self.always_on_top { "Pin: On" } else { "Pin: Off" };
-                        if ui.button(pin_label).clicked() {
-                            self.always_on_top = !self.always_on_top;
-                            let level = if self.always_on_top {
-                                egui::WindowLevel::AlwaysOnTop
-                            } else {
-                                egui::WindowLevel::Normal
-                            };
-                            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
-                        }
-
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("X").clicked() {
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                            }
-                            let meter = (rms * 14.0).clamp(0.0, 1.0);
-                            ui.add(
-                                egui::ProgressBar::new(meter)
-                                    .desired_width(56.0)
-                                    .desired_height(6.0)
-                                    .fill(egui::Color32::from_rgb(228, 228, 231)),
-                            );
-                            ui.monospace(format!("{last_ms:.0}ms"));
-                            ui.label(
-                                egui::RichText::new(&status)
-                                    .small()
-                                    .color(egui::Color32::from_rgb(161, 161, 170)),
-                            );
-                        });
-                    });
-                })
-                .response;
-
-            if bar_resp.interact(egui::Sense::drag()).drag_started() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-            }
-        }
-
-        let panel_frame = if self.transparent_mode {
-            egui::Frame::new()
-                .fill(egui::Color32::TRANSPARENT)
-                .inner_margin(egui::Margin::symmetric(12, 8))
-        } else {
-            egui::Frame::new()
-                .fill(egui::Color32::from_rgba_unmultiplied(11, 11, 12, 210))
-                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 36, 39)))
-                .corner_radius(egui::CornerRadius::same(8))
-                .inner_margin(egui::Margin::symmetric(14, 10))
-        };
-
-        let center_resp = egui::CentralPanel::default()
-            .frame(panel_frame)
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(egui::Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::symmetric(12, 6)),
+            )
             .show(ctx, |ui| {
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
                     if let Some(err) = error {
                         egui::Frame::new()
-                            .fill(egui::Color32::from_rgba_unmultiplied(35, 18, 20, 225))
+                            .fill(egui::Color32::from_rgba_unmultiplied(35, 18, 20, 230))
                             .corner_radius(egui::CornerRadius::same(6))
                             .inner_margin(egui::Margin::symmetric(12, 6))
                             .show(ui, |ui| {
                                 ui.colored_label(egui::Color32::from_rgb(252, 165, 165), err);
                             });
-                        ui.add_space(4.0);
-                    }
-
-                    let has_caption = !partial.is_empty() || !committed.is_empty();
-                    if has_caption {
+                    } else if !partial.is_empty() || !committed.is_empty() {
                         let active_text = if !partial.is_empty() {
                             partial.clone()
                         } else {
@@ -347,15 +243,10 @@ impl eframe::App for LefastApp {
                             None
                         };
 
-                        let pill_bg = if self.transparent_mode {
-                            egui::Color32::from_rgba_unmultiplied(11, 11, 12, 185)
-                        } else {
-                            egui::Color32::TRANSPARENT
-                        };
                         egui::Frame::new()
-                            .fill(pill_bg)
+                            .fill(egui::Color32::from_rgba_unmultiplied(11, 11, 12, 185))
                             .corner_radius(egui::CornerRadius::same(6))
-                            .inner_margin(egui::Margin::symmetric(12, 6))
+                            .inner_margin(egui::Margin::symmetric(14, 6))
                             .show(ui, |ui| {
                                 ui.vertical_centered(|ui| {
                                     if let Some(prev) = prev_text {
@@ -368,31 +259,61 @@ impl eframe::App for LefastApp {
                                     ui.label(
                                         egui::RichText::new(active_text)
                                             .color(egui::Color32::from_rgb(244, 244, 245))
-                                            .size(21.0)
+                                            .size(22.0)
                                             .strong(),
                                     );
                                 });
                             });
-                    } else if !running {
-                        egui::Frame::new()
-                            .fill(egui::Color32::from_rgba_unmultiplied(11, 11, 12, 160))
-                            .corner_radius(egui::CornerRadius::same(6))
-                            .inner_margin(egui::Margin::symmetric(12, 6))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    egui::RichText::new(
-                                        "Geser dari bar atas · Klik Mulai untuk caption English (Moonshine Tiny INT8)",
-                                    )
-                                    .color(egui::Color32::from_rgb(212, 212, 216))
-                                    .size(13.0),
-                                );
-                            });
                     }
                 });
-            })
-            .response;
+            });
 
-        if center_resp.interact(egui::Sense::drag()).drag_started() {
+        if hovered {
+            egui::Area::new(egui::Id::new("hover_pill"))
+                .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-8.0, 6.0))
+                .show(ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(egui::Color32::from_rgba_unmultiplied(17, 17, 19, 220))
+                        .corner_radius(egui::CornerRadius::same(6))
+                        .inner_margin(egui::Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let label = if last_ms > 0.0 {
+                                    format!("{status} {last_ms:.0}ms")
+                                } else {
+                                    status.clone()
+                                };
+                                ui.label(
+                                    egui::RichText::new(label)
+                                        .small()
+                                        .color(egui::Color32::from_rgb(161, 161, 170)),
+                                );
+                                if ui.small_button(if running { "Jeda" } else { "Mulai" }).clicked() {
+                                    if running {
+                                        self.stop_capture();
+                                    } else {
+                                        self.start(ctx);
+                                    }
+                                }
+                                if ui.small_button("Bersihkan").clicked() {
+                                    if let Ok(mut u) = self.ui.lock() {
+                                        u.committed.clear();
+                                        u.partial.clear();
+                                    }
+                                }
+                                if ui.small_button("X").clicked() {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                }
+                            });
+                        });
+                });
+        }
+
+        let drag_empty = ctx.input(|i| i.pointer.primary_down() && i.pointer.is_moving())
+            && !ctx.wants_pointer_input()
+            && !ctx.is_pointer_over_area();
+        if drag_empty {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
 
@@ -418,8 +339,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("LEFAST-RS")
-            .with_inner_size([860.0, 150.0])
-            .with_min_inner_size([420.0, 90.0])
+            .with_inner_size([860.0, 120.0])
+            .with_min_inner_size([420.0, 80.0])
             .with_transparent(true)
             .with_decorations(false)
             .with_always_on_top(),
